@@ -2,7 +2,7 @@
 # Deploy server/app.py + server/static/index.html to Hearth on CT 102 and (re)write the Home-tab settings.
 # Backs up the running files first; undo = copy the .bak-<stamp> files back and `docker compose up -d`.
 # Host: HEARTH_HOST overrides the Proxmox host (default root@arrakis, via Tailscale MagicDNS), so that
-# no machine address is kept in this file: HEARTH_HOST=root@10.0.0.9 sh deploy-ct102.sh
+# no machine address is kept in this file: HEARTH_HOST=root@other-host sh deploy-ct102.sh
 set -eu
 H=${HEARTH_HOST:-root@arrakis}      # the Proxmox host; override with HEARTH_HOST=... if the name does not resolve
 T=$(date +%Y%m%d-%H%M)
