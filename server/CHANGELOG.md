@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.11.4
+
+- The dashboard fits the screen again. Seven buttons in the left column were
+  taller than an 800-pixel-high tablet, and the grid let that row grow past the
+  bottom, so the last button was cut in half and the end of the shopping list
+  could not be scrolled into view. The row is now capped to the screen, the
+  buttons shrink on short screens, and the column scrolls if large system text
+  still doesn't fit.
+
 ## 1.11.3
 
 - Long receipts print whole. They were drawn on a fixed 4000-pixel canvas, so
