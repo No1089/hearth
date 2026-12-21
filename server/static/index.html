@@ -1755,7 +1755,7 @@ function recipeReceipt(r, whole) {
 /* printing a whole recipe uses a lot of paper and the button is easy to brush: ask first, and say how long */
 function printSheet() {
   const jobs = [false, true].map(whole => ({ whole, png: recipeReceipt(recipe, whole) }));
-  Promise.all(jobs.map(j => new Promise(ok => { const im = new Image(); im.onload = () => ok(Math.round(im.height / 80)); im.onerror = () => ok(null); im.src = j.png; })))
+  Promise.resolve(jobs.map(j => Math.round(j.png.height / 80)))
     .then(([short, long]) => {                          // 203 dpi printer: ~80 px per cm
       const cm = n => n ? ` · about ${n} cm` : '';
       rSheet(`<h2>Print “${esc(recipe.title)}”?</h2>
@@ -1770,46 +1770,67 @@ function printSheet() {
 
 /* ── receipts for the Bluetooth printer (384 px wide, drawn here, printed by the kiosk app) ── */
 const RW = 384, FONT = 'Roboto, system-ui, sans-serif';
+const PAGE_ROWS = 6000;     // the kiosk app prints at most 6000 rows (~75 cm) per image: longer receipts go out as several
+const MAX_CANVAS = 32000;   // WebView canvases stop drawing past ~32k px
+/* Draws a receipt and returns its pages: PNG data URLs, each at most PAGE_ROWS tall, cut between lines.
+   pages.height is the total height in pixels (203 dpi: ~80 px per cm). */
 function receipt(draw) {
-  const c = document.createElement('canvas'); c.width = RW; c.height = 4000;
-  const g = c.getContext('2d');
-  g.fillStyle = '#fff'; g.fillRect(0, 0, RW, c.height); g.fillStyle = '#000'; g.strokeStyle = '#000'; g.textBaseline = 'top';
-  const r = { g, y: 8,
-    font(px, w = 400) { g.font = `${w} ${px}px ${FONT}`; return this; },
-    wrap(text, maxW) {
-      const out = []; let line = '';
-      for (const word of String(text).split(/\s+/)) {
-        const t = line ? line + ' ' + word : word;
-        if (g.measureText(t).width > maxW && line) { out.push(line); line = word; } else line = t;
-      }
-      return line ? [...out, line] : out;
-    },
-    text(t, px, w = 400, { x = 8, align = 'left', gap = 6, maxW = RW - 16 } = {}) {
-      this.font(px, w); g.textAlign = align;
-      for (const ln of this.wrap(t, maxW)) { g.fillText(ln, align === 'center' ? RW / 2 : align === 'right' ? RW - 8 : x, this.y); this.y += px + gap; }
-      g.textAlign = 'left'; return this;
-    },
-    row(left, right, px = 22, w = 400) {          // "label ........ value"
-      this.font(px, w); g.textAlign = 'right'; g.fillText(right, RW - 8, this.y);
-      const rw = g.measureText(right).width; g.textAlign = 'left';
-      const l = this.wrap(left, RW - 32 - rw)[0] || ''; g.fillText(l, 8, this.y); this.y += px + 8; return this;
-    },
-    rule(dashed = true) { g.setLineDash(dashed ? [6, 5] : []); g.lineWidth = 2; g.beginPath(); g.moveTo(8, this.y + 6); g.lineTo(RW - 8, this.y + 6); g.stroke(); g.setLineDash([]); this.y += 16; return this; },
-    box(t, ticked, px = 26) {
-      this.font(px); const s = px - 4;
-      g.lineWidth = 3; g.strokeRect(10, this.y + 2, s, s); if (ticked) g.fillRect(14, this.y + 6, s - 8, s - 8);
-      const lines = this.wrap(t, RW - 30 - s);
-      lines.forEach((ln, i) => g.fillText(ln, 22 + s, this.y + i * (px + 4)));
-      this.y += lines.length * (px + 4) + 10; return this;
-    },
-    bar(pct) { g.lineWidth = 2; g.strokeRect(8, this.y, RW - 16, 16); g.fillRect(8, this.y, (RW - 16) * Math.min(1, Math.max(0, pct / 100)), 16); this.y += 26; return this; },
-    space(h = 10) { this.y += h; return this; },
+  const render = c => {
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, RW, c.height); g.fillStyle = '#000'; g.strokeStyle = '#000'; g.textBaseline = 'top';
+    const r = { g, y: 8, cuts: [],
+      cut() { this.cuts.push(this.y); return this; },
+      font(px, w = 400) { g.font = `${w} ${px}px ${FONT}`; return this; },
+      wrap(text, maxW) {
+        const out = []; let line = '';
+        for (const word of String(text).split(/\s+/)) {
+          const t = line ? line + ' ' + word : word;
+          if (g.measureText(t).width > maxW && line) { out.push(line); line = word; } else line = t;
+        }
+        return line ? [...out, line] : out;
+      },
+      text(t, px, w = 400, { x = 8, align = 'left', gap = 6, maxW = RW - 16 } = {}) {
+        this.font(px, w); g.textAlign = align;
+        for (const ln of this.wrap(t, maxW)) { g.fillText(ln, align === 'center' ? RW / 2 : align === 'right' ? RW - 8 : x, this.y); this.y += px + gap; this.cut(); }
+        g.textAlign = 'left'; return this;
+      },
+      row(left, right, px = 22, w = 400) {          // "label ........ value"
+        this.font(px, w); g.textAlign = 'right'; g.fillText(right, RW - 8, this.y);
+        const rw = g.measureText(right).width; g.textAlign = 'left';
+        const l = this.wrap(left, RW - 32 - rw)[0] || ''; g.fillText(l, 8, this.y); this.y += px + 8; return this.cut();
+      },
+      rule(dashed = true) { g.setLineDash(dashed ? [6, 5] : []); g.lineWidth = 2; g.beginPath(); g.moveTo(8, this.y + 6); g.lineTo(RW - 8, this.y + 6); g.stroke(); g.setLineDash([]); this.y += 16; return this.cut(); },
+      box(t, ticked, px = 26) {
+        this.font(px); const s = px - 4;
+        g.lineWidth = 3; g.strokeRect(10, this.y + 2, s, s); if (ticked) g.fillRect(14, this.y + 6, s - 8, s - 8);
+        const lines = this.wrap(t, RW - 30 - s);
+        lines.forEach((ln, i) => g.fillText(ln, 22 + s, this.y + i * (px + 4)));
+        this.y += lines.length * (px + 4) + 10; return this.cut();
+      },
+      bar(pct) { g.lineWidth = 2; g.strokeRect(8, this.y, RW - 16, 16); g.fillRect(8, this.y, (RW - 16) * Math.min(1, Math.max(0, pct / 100)), 16); this.y += 26; return this.cut(); },
+      space(h = 10) { this.y += h; return this.cut(); },
+    };
+    draw(r);
+    r.space(6).text(new Date().toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), 18, 400, { align: 'center' });
+    r.y += 8; r.cut();
+    return r;
   };
-  draw(r);
-  r.space(6).text(new Date().toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }), 18, 400, { align: 'center' });
-  const out = document.createElement('canvas'); out.width = RW; out.height = r.y + 8;
-  out.getContext('2d').drawImage(c, 0, 0);
-  return out.toDataURL('image/png');
+  // dry run on a 1-px canvas to learn the height, then draw for real on a canvas that fits
+  const probe = document.createElement('canvas'); probe.width = RW; probe.height = 1;
+  const total = Math.min(render(probe).y, MAX_CANVAS);
+  const c = document.createElement('canvas'); c.width = RW; c.height = total;
+  const r = render(c);
+  const pages = [];
+  for (let top = 0; top < total; ) {
+    let end = Math.min(total, top + PAGE_ROWS);
+    if (end < total) { const best = r.cuts.filter(y => y > top && y <= end).pop(); if (best) end = best; }
+    const out = document.createElement('canvas'); out.width = RW; out.height = end - top;
+    out.getContext('2d').drawImage(c, 0, top, RW, end - top, 0, 0, RW, end - top);
+    pages.push(out.toDataURL('image/png'));
+    top = end;
+  }
+  pages.height = total;
+  return pages;
 }
 function shoppingReceipt(items) {
   return receipt(r => {
@@ -1831,9 +1852,12 @@ function pocketReceipt(k) {
 function blePrinter() {
   try { const st = JSON.parse(window.Kiosk?.printerStatus?.() || 'null'); return st && st.enabled ? st : null; } catch { return null; }
 }
-function printLocal(dataUrl) {
-  const r = window.Kiosk.printImage(dataUrl);
-  toast(r === 'queued' ? 'Printing…' : `Printer: ${r}`);
+function printLocal(pages) {             // receipt() pages, in order; the kiosk app prints its queue one job at a time
+  for (const p of [].concat(pages)) {
+    const r = window.Kiosk.printImage(p);
+    if (r !== 'queued') { toast(`Printer: ${r}`); return; }
+  }
+  toast('Printing…');
 }
 window.addEventListener('kiosk', e => {
   if (e.detail?.printer === 'error') toast(e.detail.message || 'Printing failed');

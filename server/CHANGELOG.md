@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.11.3
+
+- Long receipts print whole. They were drawn on a fixed 4000-pixel canvas, so
+  anything past about 95 shopping items was cut off. The canvas now fits the
+  receipt, and one longer than the printer's 75 cm per job goes out as several
+  prints, cut between lines.
+
 ## 1.11.2
 
 - Mocktails get their own pink tile and a "Mocktail" tag. Claude marks each
